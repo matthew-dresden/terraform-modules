@@ -82,6 +82,7 @@
       "scripts/main-validation",
       "scripts/module-type-validator",
       "scripts/module-validator",
+      "scripts/provider-pin-check",
       "scripts/rego-unit-test",
       "scripts/terraform-file-collector"
     ]
@@ -207,6 +208,13 @@
       "outputFile": "lint.out",
       "testPath": "./scripts/go-lint",
       "coverPkg": "./scripts/go-lint"
+    },
+    {
+      "name": "Provider Pin Check",
+      "emoji": "📌",
+      "outputFile": "provider-pin-check.out",
+      "testPath": "./scripts/provider-pin-check",
+      "coverPkg": "./scripts/provider-pin-check"
     },
     {
       "name": "Rego Unit Test",

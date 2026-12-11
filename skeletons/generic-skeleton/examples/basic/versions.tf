@@ -1,1 +1,14 @@
-../../versions.tf
+terraform {
+  required_version = ">= 1.12.1"
+
+  required_providers {
+    local = {
+      source  = "hashicorp/local"
+      version = "= 2.9.1"
+    }
+    time = {
+      source  = "hashicorp/time"
+      version = "= 0.14.2"
+    }
+  }
+}

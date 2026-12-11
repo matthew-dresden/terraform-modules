@@ -4,11 +4,11 @@ terraform {
   required_providers {
     local = {
       source  = "hashicorp/local"
-      version = ">= 2.0.0"
+      version = ">= 2.0.0, <= 2.9.1"
     }
     time = {
       source  = "hashicorp/time"
-      version = ">= 0.7.0"
+      version = ">= 0.7.0, <= 0.14.2"
     }
   }
 }

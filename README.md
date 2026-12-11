@@ -169,7 +169,7 @@ All modules must:
 
 ## 📦 Terraform Provider Strategy
 
-- Always use the latest stable official provider for all resources.
+- Always use the latest stable official provider for all resources, within the provider pin described in [CONTRIBUTING.md](docs/CONTRIBUTING.md#terraform-provider-pins).
 - If a required feature/bugfix is missing, fork the provider, follow best practices for forking, and upstream changes when possible. See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for the full provider forking workflow.
 
 ## 📁 Module Structure
@@ -371,5 +371,6 @@ See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for detailed instructions.
 - [Main Validation](docs/scripts/main-validation.md) - End-to-end workflow testing
 - [Module Type Validator](docs/scripts/module-type-validator.md)
 - [Module Validator](docs/scripts/module-validator.md)
+- [Provider Pin Check](docs/scripts/provider-pin-check.md)
 - [Rego Unit Test](docs/scripts/rego-unit-test.md)
 - [Terraform File Collector](docs/scripts/terraform-file-collector.md)

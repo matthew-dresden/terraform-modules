@@ -65,10 +65,14 @@ terraform-module/
 │   ├── basic/               # Basic example with minimal configuration
 │   │   ├── main.tf
 │   │   ├── variables.tf
+│   │   ├── versions.tf      # Exact provider pins ("= X.Y.Z")
+│   │   ├── .terraform.lock.hcl
 │   │   └── terraform.tfvars
 │   └── advanced/            # Advanced example with more complex configuration
 │       ├── main.tf
 │       ├── variables.tf
+│       ├── versions.tf
+│       ├── .terraform.lock.hcl
 │       └── terraform.tfvars
 ├── tests/                   # Tests for the module
 │   ├── common/              # Tests that run on all examples

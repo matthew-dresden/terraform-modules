@@ -37,7 +37,7 @@ The repository supports several types of Terraform modules, each with specific v
 
 ## Provider Strategy
 
-- Always use the latest stable official provider.
+- Always use the latest stable official provider, within the provider pin described in [CONTRIBUTING.md](CONTRIBUTING.md#terraform-provider-pins).
 - If a required feature/bugfix is missing, fork the provider, follow best practices for forking, and upstream changes when possible. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the provider forking workflow.
 
 ## Validation Process

@@ -175,7 +175,7 @@ This monorepo manages all stateful resources (cloud, SaaS, Kubernetes, etc.) usi
   - Use Apache 2.0 license unless client-specific.
 
 - **Provider Strategy:**
-  - Always use the latest stable official provider.
+  - Always use the latest stable official provider, within the provider pin described in [Terraform Provider Pins](#terraform-provider-pins).
   - If a required feature/bugfix is missing, fork the provider, follow best practices for forking, and upstream changes when possible. See below for the provider forking workflow.
 
 - **Terragrunt Usage:**
@@ -183,6 +183,22 @@ This monorepo manages all stateful resources (cloud, SaaS, Kubernetes, etc.) usi
 
 - **Self-Contained and Single Purpose:**
   - Every module must be self-contained and focused on a single responsibility, supporting the [Self-Contained Repository Deployment Principle](principles/self-contained-repository-deployment-principle.md) and [Single Purpose Repository Principle](principles/single-purpose-repository-principle.md).
+
+## Terraform Provider Pins
+
+Providers are pinned to versions published before 2026-12-05 until the owner lifts the pin (HashiCorp advisory HCSEC-2026-64, owner decision of 2026-12-11).
+
+- Each example directory (`<module>/examples/<name>`) is a root: it declares every provider with an exact `version = "= X.Y.Z"` in its `versions.tf` (a regular file, not a symlink to the module's `versions.tf`) and commits its `.terraform.lock.hcl` with `h1:` and `zh:` hashes for `linux_amd64`, `linux_arm64`, `darwin_arm64` and `darwin_amd64`. Do not ignore or delete lock files.
+- The module keeps its lower bound and appends an upper bound `<= X.Y.Z` that does not exceed the highest pin of its own examples (set it equal to that pin), for example `>= 5.82.0, < 6.0.0, <= 5.100.0`.
+- `scripts/provider-pin-check/provider-checksums.json` records the registry publish time and the official `SHA256SUMS` entries of each pinned version. The guard (`scripts/provider-pin-check`) is part of `make go-unit-test`, and you can run it directly:
+
+```bash
+make provider-pin-check     # offline: exact root pins, locks present, versions before the cutoff, zh: hashes in the official checksums, module bounds
+make provider-pin-refresh   # online: rebuild the checksum table from the lock files (reads the cutoff from the existing table)
+```
+
+- To change a pin, edit the example constraints and the module bound, regenerate the lock file for the four platforms (`terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64 -platform=darwin_amd64` in a scratch copy of the whole module directory, so the example's `source = "../../"` resolves, then copy the lock file back), run `make tf-docs MODULE_PATH=<module>` for the module and `terraform-docs markdown . --output-file TERRAFORM-DOCS.md --output-mode inject` in each changed example so the generated docs show the new constraints, run `make provider-pin-refresh`, then `make provider-pin-check`. A new module needs an example with a lock file; a new module provider needs a `<= X.Y.Z` bound.
+- `tests/opa/test-fixture` holds deliberately non-compliant modules for the OPA tests and is not scanned.
 
 ## Provider Forking Workflow
 

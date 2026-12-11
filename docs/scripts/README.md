@@ -15,6 +15,7 @@ This directory contains documentation for the various scripts used in the Terraf
 | [Module Type Validator](module-type-validator.md) | Detects the type of a Terraform module based on its path |
 | [Module Validator](module-validator.md) | Validates Terraform modules against type-specific policies |
 | [PR OPA Policy Test](pr-opa-policy-test.md) | Evaluates pull requests against Open Policy Agent (OPA) policies |
+| [Provider Pin Check](provider-pin-check.md) | Checks that every provider is pinned to a version published before 2026-12-05 (exact pins and lock files in examples, bounded modules, official checksums) |
 | [Rego Unit Test](rego-unit-test.md) | Runs unit tests for OPA Rego policies and generates coverage reports |
 | [Terraform File Collector](terraform-file-collector.md) | Collects and processes Terraform files for policy evaluation |
 
