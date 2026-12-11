@@ -169,7 +169,7 @@ All modules must:
 
 ## 📦 Terraform Provider Strategy
 
-- Always use the latest stable official provider for all resources.
+- Always use the latest stable official provider for all resources, within the provider pin described in [CONTRIBUTING.md](docs/CONTRIBUTING.md#terraform-provider-pins).
 - If a required feature/bugfix is missing, fork the provider, follow best practices for forking, and upstream changes when possible. See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for the full provider forking workflow.
 
 ## 📁 Module Structure

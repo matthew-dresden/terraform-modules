@@ -154,7 +154,6 @@ override.tf.json
 
 # Terraform directories
 .terraform/
-.terraform.lock.hcl
 
 # Terragrunt cache and temporary files
 .terragrunt-cache/

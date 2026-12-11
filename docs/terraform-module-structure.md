@@ -61,7 +61,8 @@ Each example directory must contain:
 |------|----------|-------------|-------------|
 | main.tf | Yes | No | Example implementation |
 | variables.tf | Yes | No | Example variables |
-| versions.tf | Yes | No | Example provider versions |
+| versions.tf | Yes | No | Example provider versions: exact `= X.Y.Z` pins (see [Terraform Provider Pins](CONTRIBUTING.md#terraform-provider-pins)) |
+| .terraform.lock.hcl | Yes (provider pin guard) | No | Committed dependency lock file; not checked by the OPA policies |
 | terraform.tfvars | Yes | No | Example variable values |
 | README.md | Yes | No | Example documentation |
 | TERRAFORM-DOCS.md | Yes | No | Generated example documentation |
@@ -159,7 +160,7 @@ This monorepo enforces the following principles for all modules and services:
 
 ## Provider Strategy
 
-- Always use the latest stable official provider.
+- Always use the latest stable official provider, within the provider pin described in [CONTRIBUTING.md](CONTRIBUTING.md#terraform-provider-pins).
 - If a required feature/bugfix is missing, fork the provider, follow best practices for forking, and upstream changes when possible. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the provider forking workflow.
 
 ## Terragrunt Usage
