@@ -13,6 +13,7 @@ terraform-module/
 │       ├── main.tf         
 │       ├── variables.tf    
 │       ├── versions.tf     
+│       ├── .terraform.lock.hcl
 │       ├── terraform.tfvars
 │       ├── README.md       
 │       └── TERRAFORM-DOCS.md

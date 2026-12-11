@@ -197,7 +197,7 @@ make provider-pin-check     # offline: exact root pins, locks present, versions 
 make provider-pin-refresh   # online: rebuild the checksum table from the lock files (reads the cutoff from the existing table)
 ```
 
-- To change a pin, edit the example constraints and the module bound, regenerate the lock file for the four platforms (`terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64 -platform=darwin_amd64` in a scratch copy of the example, then copy the lock file back), run `make provider-pin-refresh`, then `make provider-pin-check`. A new module needs an example with a lock file; a new module provider needs a `<= X.Y.Z` bound.
+- To change a pin, edit the example constraints and the module bound, regenerate the lock file for the four platforms (`terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64 -platform=darwin_amd64` in a scratch copy of the whole module directory, so the example's `source = "../../"` resolves, then copy the lock file back), run `make tf-docs MODULE_PATH=<module>` for the module and `terraform-docs markdown . --output-file TERRAFORM-DOCS.md --output-mode inject` in each changed example so the generated docs show the new constraints, run `make provider-pin-refresh`, then `make provider-pin-check`. A new module needs an example with a lock file; a new module provider needs a `<= X.Y.Z` bound.
 - `tests/opa/test-fixture` holds deliberately non-compliant modules for the OPA tests and is not scanned.
 
 ## Provider Forking Workflow

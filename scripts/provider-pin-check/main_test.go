@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,6 +24,9 @@ const (
 	moduleDir    = "mod"
 	rootDir      = "mod/examples/basic"
 )
+
+// requiredPlatformsLiteral is the spec list, written out so the tests do not derive it from the code under test.
+var requiredPlatformsLiteral = []string{"linux_amd64", "linux_arm64", "darwin_arm64", "darwin_amd64"}
 
 var pinPlatforms = []string{"linux_amd64", "linux_arm64", "darwin_arm64", "darwin_amd64", "windows_amd64"}
 
@@ -54,7 +58,7 @@ func pinTable() Table {
 
 func pinRequiredZH(version string, start int) []string {
 	var hashes []string
-	for _, platform := range RequiredPlatforms {
+	for _, platform := range requiredPlatformsLiteral {
 		hashes = append(hashes, "zh:"+pinZips(version, start)[fmt.Sprintf("terraform-provider-local_%s_%s.zip", version, platform)])
 	}
 	return hashes
@@ -274,7 +278,7 @@ func TestUnofficialZhHashFails(t *testing.T) {
 }
 
 func TestMissingPlatformHashFails(t *testing.T) {
-	for _, platform := range RequiredPlatforms {
+	for _, platform := range requiredPlatformsLiteral {
 		t.Run(platform, func(t *testing.T) {
 			tree := newPinTree(t)
 			skip := "zh:" + pinZips(pinVersion, 1)[fmt.Sprintf("terraform-provider-local_%s_%s.zip", pinVersion, platform)]
@@ -431,6 +435,198 @@ func TestRegistryHostInSourceDoesNotChangeTheAddress(t *testing.T) {
 	tree.assertClean()
 }
 
+func TestDirectoryNamesWithGlobCharactersAreScanned(t *testing.T) {
+	for _, name := range []string{"a[b]", "x*y", "q?"} {
+		t.Run(name, func(t *testing.T) {
+			tree := newPinTree(t)
+			tree.write(moduleDir+"/examples/"+name+"/versions.tf", pinTF(">= 1.0"))
+			tree.assertViolation(moduleDir + "/examples/" + name + ": provider hashicorp/local constraint \">= 1.0\" is not an exact")
+			tree.assertViolation(moduleDir + "/examples/" + name + ": missing " + LockName)
+		})
+	}
+}
+
+func TestRootWhoseOwnPathHasGlobCharactersIsStillScanned(t *testing.T) {
+	tree := newPinTree(t)
+	bracketed := filepath.Join(t.TempDir(), "repo[1]")
+	if err := os.Rename(tree.root, bracketed); err != nil {
+		t.Fatal(err)
+	}
+	tree.root = bracketed
+	tree.table = filepath.Join(bracketed, "scripts", "provider-pin-check", pinTableName)
+	tree.write(rootDir+"/versions.tf", pinTF("~> 2.0"))
+	tree.assertViolation(rootDir + ": provider hashicorp/local constraint \"~> 2.0\" is not an exact")
+}
+
+func TestTfJsonFilesAreAnError(t *testing.T) {
+	tree := newPinTree(t)
+	tree.write(rootDir+"/main.tf.json", "{}")
+	tree.assertCheckError(".tf.json files are not supported")
+}
+
+func TestNoExampleRootsIsAnError(t *testing.T) {
+	tree := newPinTree(t)
+	if err := os.RemoveAll(filepath.Join(tree.root, moduleDir, "examples")); err != nil {
+		t.Fatal(err)
+	}
+	tree.assertCheckError("no example roots")
+}
+
+func TestUsedButUndeclaredProvidersAreFlagged(t *testing.T) {
+	cases := map[string]struct{ dir, content, fragment string }{
+		"root resource":   {rootDir, "resource \"random_id\" \"x\" {\n  byte_length = 4\n}\n", rootDir + ": provider \"random\" is used but not declared"},
+		"root data":       {rootDir, "data \"archive_file\" \"x\" {\n  type = \"zip\"\n}\n", rootDir + ": provider \"archive\" is used but not declared"},
+		"root provider":   {rootDir, "provider \"time\" {}\n", rootDir + ": provider \"time\" is used but not declared"},
+		"module resource": {moduleDir, "resource \"random_id\" \"x\" {\n  byte_length = 4\n}\n", moduleDir + ": provider \"random\" is used but not declared"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tree := newPinTree(t)
+			tree.write(tc.dir+"/main.tf", tc.content)
+			tree.assertViolation(tc.fragment)
+		})
+	}
+}
+
+func TestDeclaredAndBuiltinProvidersAreNotFlagged(t *testing.T) {
+	tree := newPinTree(t)
+	tree.write(rootDir+"/main.tf", "resource \"local_file\" \"x\" {}\ndata \"terraform_remote_state\" \"s\" {}\nresource \"terraform_data\" \"d\" {}\n# resource \"random_id\" \"c\" {}\n")
+	tree.assertClean()
+}
+
+func TestVersionComparisonIsNumericForAnyComponentWidth(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		less bool
+	}{{"5.45.2", "5.100.0", true}, {"1.0.0", "100000000.0.0", true}, {"100000000.0.0", "99999999.9.9", false}, {"1.02.0", "1.2.0", false}, {"1.2.0", "1.02.0", false}} {
+		if versionLess(tc.a, tc.b) != tc.less {
+			t.Fatalf("versionLess(%s, %s) != %v", tc.a, tc.b, tc.less)
+		}
+	}
+}
+
+func TestOverlongVersionComponentsAreNotBounds(t *testing.T) {
+	tree := newPinTree(t)
+	tree.write(moduleDir+"/versions.tf", pinTF(">= 2.0.0, <= 99999999999.0.0"))
+	tree.assertViolation("has no '<= X.Y.Z' upper bound")
+}
+
+func TestRefreshRejectsASHA256SUMSBodyThatIsNotChecksums(t *testing.T) {
+	tree := newPinTree(t)
+	inner := fakeRegistry(new([]string))
+	err := Refresh(tree.root, tree.table, func(url string) ([]byte, error) {
+		if strings.Contains(url, "registry.terraform.io") {
+			return inner(url)
+		}
+		return []byte("<html>  not a checksum file\n"), nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "is not a SHA-256 digest") {
+		t.Fatalf("unexpected error %v", err)
+	}
+}
+
+func TestRequiredPlatformsAreTheSpecifiedFour(t *testing.T) {
+	if strings.Join(RequiredPlatforms, ",") != strings.Join(requiredPlatformsLiteral, ",") {
+		t.Fatalf("RequiredPlatforms = %v, want %v", RequiredPlatforms, requiredPlatformsLiteral)
+	}
+}
+
+func TestRefreshRecordsThePublishTimeOfTheRequestedVersionOnly(t *testing.T) {
+	tree := newPinTree(t)
+	writeTreeFile(t, tree.table, `{"cutoff": "2026-12-05T00:00:00Z", "providers": {}}`)
+	if err := Refresh(tree.root, tree.table, fakeRegistry(new([]string))); err != nil {
+		t.Fatal(err)
+	}
+	table, _, err := LoadTable(tree.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := table.Providers[pinAddress][pinVersion].PublishedAt; got != "2026-09-10T15:54:56Z" {
+		t.Fatalf("published_at %q, want the provider-versions entry of %s", got, pinVersion)
+	}
+	if len(table.Providers[pinAddress]) != 1 {
+		t.Fatalf("only the locked version belongs in the table, got %v", table.Providers[pinAddress])
+	}
+}
+
+func TestCommentAndStringHandlingInTheParser(t *testing.T) {
+	cases := map[string]string{
+		"// comment inside the block":      "terraform {\n  required_providers {\n    local = {\n      source  = \"hashicorp/local\"\n      version = \">= 2.0\"\n      // version = \"= " + pinVersion + "\"\n    }\n  }\n}\n",
+		"hash inside a string literal":     "terraform {\n  required_providers {\n    local = {\n      source  = \"hashicorp/local\"\n      version = \">= 2.0 # not a comment\"\n    }\n  }\n}\n",
+		"slashes inside a string literal":  "terraform {\n  required_providers {\n    local = {\n      source  = \"hashicorp/local\"\n      version = \">= 2.0 // not a comment\"\n    }\n  }\n}\n",
+		"escaped quote inside the block":   "terraform {\n  required_providers {\n    local = {\n      source  = \"hashicorp/local\"\n      description = \"a \\\" b\"\n      version = \">= 2.0\"\n    }\n  }\n}\n",
+		"brace inside a string literal":    "terraform {\n  required_providers {\n    local = {\n      source  = \"hashicorp/local\"\n      description = \"} {\"\n      version = \">= 2.0\"\n    }\n  }\n}\n",
+		"block comment before the version": "terraform {\n  required_providers {\n    local = {\n      source  = \"hashicorp/local\"\n      /* version = \"= " + pinVersion + "\" */\n      version = \">= 2.0\"\n    }\n  }\n}\n",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			tree := newPinTree(t)
+			tree.write(rootDir+"/versions.tf", content)
+			tree.assertViolation(rootDir + ": provider hashicorp/local constraint")
+		})
+	}
+}
+
+func TestEverySkipDirectoryNameIsSkipped(t *testing.T) {
+	for _, name := range []string{".git", ".terraform", ".terragrunt-cache", "node_modules", ".packages", ".repo"} {
+		t.Run(name, func(t *testing.T) {
+			tree := newPinTree(t)
+			tree.write(rootDir+"/"+name+"/dep/main.tf", pinTF(">= 1"))
+			tree.write(moduleDir+"/"+name+"/dep/main.tf", pinTF(">= 1"))
+			tree.assertClean()
+		})
+	}
+}
+
+func TestExcludedPathItselfAndBareExamplesDirectory(t *testing.T) {
+	tree := newPinTree(t)
+	tree.write("tests/opa/test-fixture/versions.tf", pinTF(">= 1"))
+	tree.assertClean()
+	tree.write(moduleDir+"/examples/versions.tf", pinTF(">= 1"))
+	tree.assertViolation(moduleDir + "/examples: ")
+	tree.assertNoViolation(moduleDir + "/examples: provider hashicorp/local constraint \">= 1\" is not an exact")
+}
+
+func TestProviderEntryWithoutSourceDefaultsToTheHashicorpNamespace(t *testing.T) {
+	tree := newPinTree(t)
+	tree.write(rootDir+"/versions.tf", "terraform {\n  required_providers {\n    local = {\n      version = \">= 2.0\"\n    }\n  }\n}\n")
+	tree.assertViolation("provider hashicorp/local constraint \">= 2.0\" is not an exact")
+}
+
+func TestLockEntryForAProviderTheRootDoesNotPinIsFlagged(t *testing.T) {
+	tree := newPinTree(t)
+	table := pinTable()
+	table.Providers["hashicorp/random"] = map[string]Entry{"3.0.0": pinEntry("2026-01-01T00:00:00Z", "3.0.0", 301)}
+	tree.writeTable(table)
+	tree.write(rootDir+"/"+LockName, lockFor(pinVersion, 1)+"provider \"registry.terraform.io/hashicorp/random\" {\n  version = \"3.0.0\"\n  hashes = []\n}\n")
+	tree.assertViolation("lock hashicorp/random 3.0.0 is not pinned in the root")
+}
+
+func TestRefreshRejectsAnInvalidLockAddressOrVersion(t *testing.T) {
+	for name, content := range map[string]string{
+		"address": "provider \"registry.terraform.io/Bad/Name\" {\n  version = \"1.0.0\"\n}\n",
+		"version": "provider \"registry.terraform.io/hashicorp/local\" {\n  version = \"1.0.0-beta\"\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tree := newPinTree(t)
+			tree.write(rootDir+"/"+LockName, content)
+			err := Refresh(tree.root, tree.table, fakeRegistry(new([]string)))
+			if err == nil || !strings.Contains(err.Error(), "is not a registry address and X.Y.Z version") {
+				t.Fatalf("unexpected error %v", err)
+			}
+		})
+	}
+}
+
+func TestRefreshReportsTheMalformedLockItself(t *testing.T) {
+	tree := newPinTree(t)
+	tree.write(rootDir+"/"+LockName, "provider \"foo\" {\n  version = \"1.0.0\"\n}\n")
+	err := Refresh(tree.root, tree.table, fakeRegistry(new([]string)))
+	if err == nil || !strings.Contains(err.Error(), "is not a provider address") || !strings.Contains(err.Error(), LockName) {
+		t.Fatalf("unexpected error %v", err)
+	}
+}
+
 func TestTableErrors(t *testing.T) {
 	sum := strings.Repeat("a", 64)
 	cases := map[string]struct{ content, fragment string }{
@@ -492,7 +688,16 @@ func fakeRegistry(requested *[]string) Fetcher {
 	return func(url string) ([]byte, error) {
 		*requested = append(*requested, url)
 		if strings.Contains(url, "registry.terraform.io") {
-			body := map[string]any{"included": []map[string]any{{"type": "provider-versions", "attributes": map[string]string{"version": pinVersion, "published-at": "2026-09-10T15:54:56Z"}}}}
+			// Decoys come first: an item of another type for the requested version, and another version.
+			item := func(kind, version, at string) map[string]any {
+				return map[string]any{"type": kind, "attributes": map[string]string{"version": version, "published-at": at}}
+			}
+			body := map[string]any{"included": []map[string]any{
+				item("provider-docs", pinVersion, "2030-01-01T00:00:00Z"),
+				item("provider-versions", "0.0.1", "2001-01-01T00:00:00Z"),
+				item("provider-versions", pinVersion, "2026-09-10T15:54:56Z"),
+				item("provider-versions", pinLate, "2026-12-06T10:00:00Z"),
+			}}
 			return json.Marshal(body)
 		}
 		var lines []string
@@ -630,12 +835,20 @@ func TestHTTPSFetcherRefusesPlainHTTPAndClosedPorts(t *testing.T) {
 
 func TestHTTPSFetcherRejectsOversizedBodiesEndlessRedirectsAndHTTPErrors(t *testing.T) {
 	var self string
+	var loopHits atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/loop" {
+			loopHits.Add(1)
+		}
 		switch r.URL.Path {
 		case "/big":
 			_, _ = w.Write(make([]byte, maxBodyBytes+1))
 		case "/ok":
 			_, _ = w.Write([]byte("fine"))
+		case "/exact":
+			_, _ = w.Write(make([]byte, maxBodyBytes))
+		case "/to-http":
+			http.Redirect(w, r, "http://127.0.0.1:1/x", http.StatusFound)
 		case "/missing":
 			http.NotFound(w, r)
 		default:
@@ -648,7 +861,15 @@ func TestHTTPSFetcherRejectsOversizedBodiesEndlessRedirectsAndHTTPErrors(t *test
 	if body, err := fetch(server.URL + "/ok"); err != nil || string(body) != "fine" {
 		t.Fatalf("ok fetch: %q, %v", body, err)
 	}
-	for path, fragment := range map[string]string{"/big": "body exceeds", "/loop": "stopped after", "/missing": "HTTP 404"} {
+	if body, err := fetch(server.URL + "/exact"); err != nil || len(body) != maxBodyBytes {
+		t.Fatalf("a body of exactly maxBodyBytes must be accepted: %d bytes, %v", len(body), err)
+	}
+	defer func() {
+		if hits := loopHits.Load(); hits != 10 {
+			t.Errorf("the redirect loop was followed %d times, want the cap of 10", hits)
+		}
+	}()
+	for path, fragment := range map[string]string{"/big": "body exceeds", "/loop": "stopped after", "/missing": "HTTP 404", "/to-http": "refusing redirect to non-HTTPS URL"} {
 		if _, err := fetch(server.URL + path); err == nil || !strings.Contains(err.Error(), fragment) {
 			t.Fatalf("%s: unexpected error %v", path, err)
 		}
@@ -747,8 +968,14 @@ func TestRepositoryTree(t *testing.T) {
 			}
 		}
 	}
-	if roots < 20 {
-		t.Fatalf("found only %d example roots; the scan is not seeing the repository", roots)
+	locks := 0
+	for _, dir := range dirs {
+		if _, err := os.Stat(filepath.Join(dir, LockName)); err == nil {
+			locks++
+		}
+	}
+	if roots == 0 || locks != roots {
+		t.Fatalf("found %d example roots and %d lock files; every root needs exactly one and no other directory may hold one", roots, locks)
 	}
 	for _, prefix := range excludedPrefixes {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prefix))); err != nil {

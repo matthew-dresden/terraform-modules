@@ -46,7 +46,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -65,13 +64,14 @@ var (
 	// skipDirs are VCS metadata and tool caches; any other directory name is scanned.
 	skipDirs = map[string]bool{".git": true, ".terraform": true, ".terragrunt-cache": true, "node_modules": true, ".packages": true, ".repo": true}
 
-	exactPin    = regexp.MustCompile(`^=\s*(\d+\.\d+\.\d+)$`)
-	upperBound  = regexp.MustCompile(`<=\s*(\d+\.\d+\.\d+)`)
-	lockBlock   = regexp.MustCompile(`(?ms)^provider\s+"([^"]+)"\s*\{(.*?)^\}`)
-	lockVersion = regexp.MustCompile(`(?m)^\s*version\s*=\s*"([^"]+)"`)
-	lockHash    = regexp.MustCompile(`"((?:h1|zh):[^"]+)"`)
-	addrFormat  = regexp.MustCompile(`^[a-z0-9-]+/[a-z0-9-]+$`)
-	verFormat   = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	exactPin     = regexp.MustCompile(`^=\s*(\d{1,9}\.\d{1,9}\.\d{1,9})$`)
+	upperBound   = regexp.MustCompile(`<=\s*(\d{1,9}\.\d{1,9}\.\d{1,9})`)
+	lockBlock    = regexp.MustCompile(`(?ms)^provider\s+"([^"]+)"\s*\{(.*?)^\}`)
+	lockVersion  = regexp.MustCompile(`(?m)^\s*version\s*=\s*"([^"]+)"`)
+	lockHash     = regexp.MustCompile(`"((?:h1|zh):[^"]+)"`)
+	addrFormat   = regexp.MustCompile(`^[a-z0-9-]+/[a-z0-9-]+$`)
+	sha256Format = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	verFormat    = regexp.MustCompile(`^\d{1,9}\.\d{1,9}\.\d{1,9}$`)
 )
 
 // Entry is the table record of one provider version.
@@ -79,6 +79,9 @@ type Entry struct {
 	PublishedAt   string            `json:"published_at"`
 	SHA256SumsURL string            `json:"sha256sums_url"`
 	SHA256Sums    map[string]string `json:"sha256sums"`
+
+	// published is PublishedAt parsed by LoadTable.
+	published time.Time
 }
 
 // Table is the committed record of official checksums and publish times.
@@ -106,9 +109,12 @@ func LoadTable(path string) (Table, time.Time, error) {
 	}
 	for address, versions := range table.Providers {
 		for version, entry := range versions {
-			if _, err := time.Parse(time.RFC3339, entry.PublishedAt); err != nil {
+			published, err := time.Parse(time.RFC3339, entry.PublishedAt)
+			if err != nil {
 				return table, time.Time{}, fmt.Errorf("checksum table %s: %s %s needs an RFC 3339 published_at: %w", path, address, version, err)
 			}
+			entry.published = published
+			table.Providers[address][version] = entry
 			if len(entry.SHA256Sums) == 0 {
 				return table, time.Time{}, fmt.Errorf("checksum table %s: %s %s has no sha256sums", path, address, version)
 			}
@@ -117,18 +123,18 @@ func LoadTable(path string) (Table, time.Time, error) {
 	return table, cutoff, nil
 }
 
-// versionLess reports whether dotted numeric version a sorts before b; both match verFormat.
+// versionLess reports whether dotted numeric version a sorts before b; both match verFormat. Components
+// are compared as numbers without parsing them: leading zeros are dropped, then the shorter digit string
+// is the smaller number, and equal lengths compare as text.
 func versionLess(a, b string) bool {
 	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < len(pa) && i < len(pb); i++ {
-		na, errA := strconv.Atoi(pa[i])
-		nb, errB := strconv.Atoi(pb[i])
-		if errA != nil || errB != nil {
-			// Unreachable for inputs that matched verFormat; fall back to text order rather than guess.
-			return pa[i] < pb[i]
+		x, y := strings.TrimLeft(pa[i], "0"), strings.TrimLeft(pb[i], "0")
+		if len(x) != len(y) {
+			return len(x) < len(y)
 		}
-		if na != nb {
-			return na < nb
+		if x != y {
+			return x < y
 		}
 	}
 	return len(pa) < len(pb)
@@ -173,9 +179,31 @@ func walkDirs(root string) ([]string, error) {
 	return dirs, err
 }
 
+// tfFiles lists the .tf files of a directory without interpreting the directory name as a glob pattern, so
+// a name containing [, ], * or ? is scanned like any other. A .tf.json file is an error: the parser reads
+// HCL only, and a directory it cannot read must not pass silently.
+func tfFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasSuffix(name, ".tf.json") {
+			return nil, fmt.Errorf("%s: .tf.json files are not supported by the provider pin guard", filepath.Join(dir, name))
+		}
+		if strings.HasSuffix(name, ".tf") && !entry.IsDir() {
+			files = append(files, filepath.Join(dir, name))
+		}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
 func hasTerraformFiles(dir string) (bool, error) {
-	matches, err := filepath.Glob(filepath.Join(dir, "*.tf"))
-	return len(matches) > 0, err
+	files, err := tfFiles(dir)
+	return len(files) > 0, err
 }
 
 // rootModule returns the module directory a root belongs to (the path before its examples/ component)
@@ -190,27 +218,59 @@ func rootModule(rel string) (string, bool) {
 	return "", false
 }
 
-// declared parses every .tf file of a directory into provider address -> constraint.
-func declared(dir string) (map[string]requirement, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.tf"))
+var (
+	usedProvider  = regexp.MustCompile(`(?m)^\s*(?:resource|data)\s+"([a-z][a-z0-9]*)_[^"]*"\s+"`)
+	providerBlock = regexp.MustCompile(`(?m)^\s*provider\s+"([a-z][a-z0-9]*)"`)
+)
+
+// builtinProviders are provider prefixes Terraform provides itself (terraform_data, terraform_remote_state).
+var builtinProviders = map[string]bool{"terraform": true}
+
+// declaration is what a directory's .tf files say about providers.
+type declaration struct {
+	// byAddress maps each declared provider address to its requirement.
+	byAddress map[string]requirement
+	// undeclared lists provider names used by a resource, data source or provider block that no
+	// required_providers entry names: Terraform would install the newest version of each.
+	undeclared []string
+}
+
+// declared parses every .tf file of a directory.
+func declared(dir string) (declaration, error) {
+	files, err := tfFiles(dir)
 	if err != nil {
-		return nil, err
+		return declaration{}, err
 	}
-	sort.Strings(files)
-	out := map[string]requirement{}
+	out := declaration{byAddress: map[string]requirement{}}
+	names := map[string]bool{}
+	used := map[string]bool{}
 	for _, file := range files {
 		raw, err := os.ReadFile(file)
 		if err != nil {
-			return nil, err
+			return declaration{}, err
 		}
-		providers, err := parseRequiredProviders(string(raw))
+		text := stripComments(string(raw))
+		providers, err := parseRequiredProviders(text)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
+			return declaration{}, fmt.Errorf("%s: %w", file, err)
 		}
 		for name, req := range providers {
-			out[providerAddress(name, req.Source)] = req
+			out.byAddress[providerAddress(name, req.Source)] = req
+			names[name] = true
+		}
+		for _, match := range usedProvider.FindAllStringSubmatch(text, -1) {
+			used[match[1]] = true
+		}
+		for _, match := range providerBlock.FindAllStringSubmatch(text, -1) {
+			used[match[1]] = true
 		}
 	}
+	for name := range used {
+		if !names[name] && !builtinProviders[name] {
+			out.undeclared = append(out.undeclared, name)
+		}
+	}
+	sort.Strings(out.undeclared)
 	return out, nil
 }
 
@@ -281,9 +341,13 @@ func Check(root, tablePath string) ([]string, error) {
 			modules = append(modules, rel)
 			continue
 		}
-		reqs, err := declared(dir)
+		decl, err := declared(dir)
 		if err != nil {
 			return nil, err
+		}
+		reqs := decl.byAddress
+		for _, name := range decl.undeclared {
+			violations = append(violations, fmt.Sprintf("%s: provider %q is used but not declared in required_providers, so it is neither pinned nor locked", rel, name))
 		}
 		pins := map[string]string{}
 		if rootPins[module] == nil {
@@ -315,6 +379,9 @@ func Check(root, tablePath string) ([]string, error) {
 		}
 		violations = append(violations, checkLock(rel, locked, pins, cutoff, table)...)
 	}
+	if len(rootPins) == 0 {
+		return nil, fmt.Errorf("no example roots (<module>/examples/<name> with .tf files) found under %s; the scan is not seeing the repository", root)
+	}
 	for _, rel := range modules {
 		moduleViolations, err := checkModule(root, rel, rootPins)
 		if err != nil {
@@ -337,11 +404,15 @@ func consumingPins(rel string, rootPins map[string]map[string]string) (map[strin
 }
 
 func checkModule(root, rel string, rootPins map[string]map[string]string) ([]string, error) {
-	reqs, err := declared(filepath.Join(root, filepath.FromSlash(rel)))
+	decl, err := declared(filepath.Join(root, filepath.FromSlash(rel)))
 	if err != nil {
 		return nil, err
 	}
+	reqs := decl.byAddress
 	var violations []string
+	for _, name := range decl.undeclared {
+		violations = append(violations, fmt.Sprintf("%s: provider %q is used but not declared in required_providers", rel, name))
+	}
 	if len(reqs) == 0 {
 		violations = append(violations, fmt.Sprintf("%s: module declares no provider constraint (needs an upper bound '<= X.Y.Z')", rel))
 	}
@@ -385,9 +456,7 @@ func checkLock(rel string, locked map[string]lockEntry, pins map[string]string, 
 			violations = append(violations, fmt.Sprintf("%s is not in the checksum table", where))
 			continue
 		}
-		// LoadTable validated every published_at, so the parse cannot fail here.
-		published, _ := time.Parse(time.RFC3339, record.PublishedAt)
-		if !published.Before(cutoff) {
+		if !record.published.Before(cutoff) {
 			violations = append(violations, fmt.Sprintf("%s was published %s, on or after the cutoff %s", where, record.PublishedAt, table.Cutoff))
 		}
 		official := map[string]bool{}
@@ -666,9 +735,14 @@ func officialSums(url string, fetch Fetcher) (map[string]string, error) {
 	sums := map[string]string{}
 	for _, line := range strings.Split(string(body), "\n") {
 		digest, filename, found := strings.Cut(line, "  ")
-		if found && strings.TrimSpace(filename) != "" {
-			sums[strings.TrimSpace(filename)] = strings.TrimSpace(digest)
+		if !found || strings.TrimSpace(filename) == "" {
+			continue
 		}
+		digest = strings.TrimSpace(digest)
+		if !sha256Format.MatchString(digest) {
+			return nil, fmt.Errorf("%s: %q is not a SHA-256 digest", url, digest)
+		}
+		sums[strings.TrimSpace(filename)] = digest
 	}
 	if len(sums) == 0 {
 		return nil, fmt.Errorf("%s lists no files", url)

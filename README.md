@@ -371,5 +371,6 @@ See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for detailed instructions.
 - [Main Validation](docs/scripts/main-validation.md) - End-to-end workflow testing
 - [Module Type Validator](docs/scripts/module-type-validator.md)
 - [Module Validator](docs/scripts/module-validator.md)
+- [Provider Pin Check](docs/scripts/provider-pin-check.md)
 - [Rego Unit Test](docs/scripts/rego-unit-test.md)
 - [Terraform File Collector](docs/scripts/terraform-file-collector.md)
