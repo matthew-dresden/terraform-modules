@@ -1,4 +1,4 @@
-.PHONY: build-main-validation build-terraform-file-collector configure detect-module-changes github-actions-security go-format go-install go-lint go-unit-test go-unit-test-coverage go-unit-test-coverage-json help install-tools module-validate python-install rego-format rego-integration-test rego-lint rego-unit-test rego-unit-test-coverage rego-unit-test-coverage-json run-opa-policies test-all-non-tf-module-code test-all-terraform-modules test-main-validation-workflow tf-clean tf-docs tf-docs-check tf-format tf-format-fix tf-lint tf-plan tf-security tf-test
+.PHONY: provider-pin-check provider-pin-refresh build-main-validation build-terraform-file-collector configure detect-module-changes github-actions-security go-format go-install go-lint go-unit-test go-unit-test-coverage go-unit-test-coverage-json help install-tools module-validate python-install rego-format rego-integration-test rego-lint rego-unit-test rego-unit-test-coverage rego-unit-test-coverage-json run-opa-policies test-all-non-tf-module-code test-all-terraform-modules test-main-validation-workflow tf-clean tf-docs tf-docs-check tf-format tf-format-fix tf-lint tf-plan tf-security tf-test
 
 # Build and install terraform-file-collector binary
 build-terraform-file-collector:
@@ -32,6 +32,14 @@ go-format:
 	@go build -o ./bin/format ./scripts/go-format/main.go
 	@./bin/format --config ./monorepo-config.json || { echo "Format check failed ❌"; rm -f ./bin/format; exit 1; }
 	@rm -f ./bin/format
+
+# Check that every provider is pinned to a version published before 2026-12-05 (offline)
+provider-pin-check:
+	@cd ./scripts/provider-pin-check && go run . -root ../..
+
+# Rebuild the provider checksum table from the committed lock files (online)
+provider-pin-refresh:
+	@cd ./scripts/provider-pin-check && go run . -root ../.. -refresh
 
 # Install Go dependencies
 go-install:
